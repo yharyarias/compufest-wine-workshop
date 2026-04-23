@@ -1,0 +1,569 @@
+# PIPELINE DEFINITION
+# Name: wine-classifier-pipeline
+# Description: Pipeline: ingestión → preprocesamiento → entrenamiento → evaluación → registro
+# Inputs:
+#    accuracy_threshold: float [Default: 0.85]
+#    bucket_name: str
+#    max_depth: int [Default: 5.0]
+#    model_display_name: str [Default: 'wine-classifier']
+#    n_estimators: int [Default: 100.0]
+#    project_id: str
+#    region: str
+#    test_size: float [Default: 0.2]
+# Outputs:
+#    evaluate-model-kpi: system.Metrics
+#    evaluate-model-metrics: system.ClassificationMetrics
+components:
+  comp-evaluate-model:
+    executorLabel: exec-evaluate-model
+    inputDefinitions:
+      artifacts:
+        model_artifact:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+        test_data:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+      parameters:
+        accuracy_threshold:
+          defaultValue: 0.85
+          isOptional: true
+          parameterType: NUMBER_DOUBLE
+        bucket_name:
+          parameterType: STRING
+        project_id:
+          parameterType: STRING
+    outputDefinitions:
+      artifacts:
+        kpi:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+        metrics:
+          artifactType:
+            schemaTitle: system.ClassificationMetrics
+            schemaVersion: 0.0.1
+      parameters:
+        Output:
+          parameterType: BOOLEAN
+  comp-ingest-data:
+    executorLabel: exec-ingest-data
+    inputDefinitions:
+      parameters:
+        bucket_name:
+          parameterType: STRING
+        project_id:
+          parameterType: STRING
+    outputDefinitions:
+      artifacts:
+        dataset:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+  comp-preprocess-data:
+    executorLabel: exec-preprocess-data
+    inputDefinitions:
+      artifacts:
+        dataset:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+      parameters:
+        bucket_name:
+          parameterType: STRING
+        project_id:
+          parameterType: STRING
+        random_state:
+          defaultValue: 42.0
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+        test_size:
+          defaultValue: 0.2
+          isOptional: true
+          parameterType: NUMBER_DOUBLE
+    outputDefinitions:
+      artifacts:
+        test_data:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+        train_data:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+  comp-register-model:
+    executorLabel: exec-register-model
+    inputDefinitions:
+      parameters:
+        approved:
+          defaultValue: true
+          isOptional: true
+          parameterType: BOOLEAN
+        bucket_name:
+          parameterType: STRING
+        model_display_name:
+          defaultValue: wine-classifier
+          isOptional: true
+          parameterType: STRING
+        project_id:
+          parameterType: STRING
+        region:
+          parameterType: STRING
+  comp-train-model:
+    executorLabel: exec-train-model
+    inputDefinitions:
+      artifacts:
+        train_data:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+      parameters:
+        bucket_name:
+          parameterType: STRING
+        max_depth:
+          defaultValue: 5.0
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+        n_estimators:
+          defaultValue: 100.0
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+        project_id:
+          parameterType: STRING
+        random_state:
+          defaultValue: 42.0
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+    outputDefinitions:
+      artifacts:
+        model_artifact:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+defaultPipelineRoot: gs://bucket-compufest-1/pipeline_root
+deploymentSpec:
+  executors:
+    exec-evaluate-model:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - evaluate_model
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.7.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"'  &&\
+          \  python3 -m pip install --quiet --no-warn-script-location 'scikit-learn==1.4.0'\
+          \ 'pandas==2.2.0' 'google-cloud-storage==2.14.0' && \"$0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef evaluate_model(\n    project_id: str,\n    bucket_name: str,\n\
+          \    test_data: Input[Dataset],\n    model_artifact: Input[Model],\n   \
+          \ metrics: Output[ClassificationMetrics],\n    kpi: Output[Metrics],\n \
+          \   accuracy_threshold: float = 0.85\n) -> bool:\n\n    import pandas as\
+          \ pd\n    from sklearn.metrics import (accuracy_score, classification_report,\n\
+          \                                  confusion_matrix, f1_score)\n    from\
+          \ google.cloud import storage\n    import pickle\n\n    client = storage.Client(project=project_id)\n\
+          \    bucket_obj = client.bucket(bucket_name)\n\n    bucket_obj.blob(\"data/test.csv\"\
+          ).download_to_filename(\"/tmp/test.csv\")\n    bucket_obj.blob(\"artifacts/model.pkl\"\
+          ).download_to_filename(\"/tmp/model.pkl\")\n\n    df = pd.read_csv(\"/tmp/test.csv\"\
+          )\n    X_test = df.drop(\"target\", axis=1)\n    y_test = df[\"target\"\
+          ]\n\n    with open(\"/tmp/model.pkl\", \"rb\") as f:\n        clf = pickle.load(f)\n\
+          \n    y_pred = clf.predict(X_test)\n    accuracy = accuracy_score(y_test,\
+          \ y_pred)\n    f1 = f1_score(y_test, y_pred, average=\"weighted\")\n   \
+          \ cm = confusion_matrix(y_test, y_pred)\n\n    print(f\"\\n{'='*40}\")\n\
+          \    print(f\"RESULTADOS DE EVALUACI\xD3N\")\n    print(f\"{'='*40}\")\n\
+          \    print(f\"Accuracy: {accuracy:.4f}\")\n    print(f\"F1-Score: {f1:.4f}\"\
+          )\n    print(f\"\\n{classification_report(y_test, y_pred, target_names=['Clase\
+          \ 0','Clase 1','Clase 2'])}\")\n    print(f\"Umbral: {accuracy_threshold}\"\
+          )\n    print(f\"Aprobado: {'S\xCD' if accuracy >= accuracy_threshold else\
+          \ 'NO'}\")\n\n    metrics.log_confusion_matrix(\n        [\"Clase 0\", \"\
+          Clase 1\", \"Clase 2\"],\n        cm.tolist()\n    )\n    kpi.log_metric(\"\
+          accuracy\", round(accuracy, 4))\n    kpi.log_metric(\"f1_score\", round(f1,\
+          \ 4))\n    kpi.log_metric(\"threshold\", accuracy_threshold)\n    kpi.log_metric(\"\
+          approved\", int(accuracy >= accuracy_threshold))\n\n    return accuracy\
+          \ >= accuracy_threshold\n\n"
+        image: python:3.10-slim
+    exec-ingest-data:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - ingest_data
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.7.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"'  &&\
+          \  python3 -m pip install --quiet --no-warn-script-location 'scikit-learn==1.4.0'\
+          \ 'pandas==2.2.0' 'google-cloud-storage==2.14.0' && \"$0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef ingest_data(\n    project_id: str,\n    bucket_name: str,\n \
+          \   dataset: Output[Dataset]\n):\n    from sklearn.datasets import load_wine\n\
+          \    import pandas as pd\n    from google.cloud import storage\n\n    wine\
+          \ = load_wine()\n    df = pd.DataFrame(wine.data, columns=wine.feature_names)\n\
+          \    df[\"target\"] = wine.target\n    df[\"target_name\"] = [wine.target_names[t]\
+          \ for t in wine.target]\n\n    print(f\"Dataset shape: {df.shape}\")\n \
+          \   print(f\"Clases: {wine.target_names.tolist()}\")\n    print(df.head())\n\
+          \n    local_path = \"/tmp/wine_data.csv\"\n    df.to_csv(local_path, index=False)\n\
+          \n    client = storage.Client(project=project_id)\n    bucket = client.bucket(bucket_name)\n\
+          \    bucket.blob(\"data/wine_data.csv\").upload_from_filename(local_path)\n\
+          \n    with open(dataset.path, \"w\") as f:\n        f.write(f\"gs://{bucket_name}/data/wine_data.csv\"\
+          )\n\n    print(f\"Datos guardados en gs://{bucket_name}/data/wine_data.csv\"\
+          )\n\n"
+        image: python:3.10-slim
+    exec-preprocess-data:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - preprocess_data
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.7.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"'  &&\
+          \  python3 -m pip install --quiet --no-warn-script-location 'scikit-learn==1.4.0'\
+          \ 'pandas==2.2.0' 'google-cloud-storage==2.14.0' && \"$0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef preprocess_data(\n    project_id: str,\n    bucket_name: str,\n\
+          \    dataset: Input[Dataset],\n    train_data: Output[Dataset],\n    test_data:\
+          \ Output[Dataset],\n    test_size: float = 0.2,\n    random_state: int =\
+          \ 42\n):\n    import pandas as pd\n    from sklearn.model_selection import\
+          \ train_test_split\n    from sklearn.preprocessing import StandardScaler\n\
+          \    from google.cloud import storage\n    import pickle\n\n    client =\
+          \ storage.Client(project=project_id)\n    bucket_obj = client.bucket(bucket_name)\n\
+          \n    local_csv = \"/tmp/wine_data.csv\"\n    bucket_obj.blob(\"data/wine_data.csv\"\
+          ).download_to_filename(local_csv)\n    df = pd.read_csv(local_csv)\n\n \
+          \   feature_cols = [c for c in df.columns if c not in [\"target\", \"target_name\"\
+          ]]\n    X = df[feature_cols]\n    y = df[\"target\"]\n\n    X_train, X_test,\
+          \ y_train, y_test = train_test_split(\n        X, y, test_size=test_size,\
+          \ random_state=random_state, stratify=y\n    )\n\n    scaler = StandardScaler()\n\
+          \    X_train_scaled = scaler.fit_transform(X_train)\n    X_test_scaled \
+          \ = scaler.transform(X_test)\n\n    print(f\"Train: {X_train_scaled.shape}\
+          \ | Test: {X_test_scaled.shape}\")\n\n    # Guardar scaler\n    scaler_path\
+          \ = \"/tmp/scaler.pkl\"\n    with open(scaler_path, \"wb\") as f:\n    \
+          \    pickle.dump(scaler, f)\n    bucket_obj.blob(\"artifacts/scaler.pkl\"\
+          ).upload_from_filename(scaler_path)\n\n    # Guardamos los splits\n    train_df\
+          \ = pd.DataFrame(X_train_scaled, columns=feature_cols)\n    train_df[\"\
+          target\"] = y_train.values\n    test_df  = pd.DataFrame(X_test_scaled, columns=feature_cols)\n\
+          \    test_df[\"target\"]  = y_test.values\n\n    train_local, test_local\
+          \ = \"/tmp/train.csv\", \"/tmp/test.csv\"\n    train_df.to_csv(train_local,\
+          \ index=False)\n    test_df.to_csv(test_local,   index=False)\n\n    bucket_obj.blob(\"\
+          data/train.csv\").upload_from_filename(train_local)\n    bucket_obj.blob(\"\
+          data/test.csv\").upload_from_filename(test_local)\n\n    with open(train_data.path,\
+          \ \"w\") as f: f.write(f\"gs://{bucket_name}/data/train.csv\")\n    with\
+          \ open(test_data.path,  \"w\") as f: f.write(f\"gs://{bucket_name}/data/test.csv\"\
+          )\n\n    print(\"Preprocesamiento completo\")\n\n"
+        image: python:3.10-slim
+    exec-register-model:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - register_model
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.7.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"'  &&\
+          \  python3 -m pip install --quiet --no-warn-script-location 'google-cloud-aiplatform==1.51.0'\
+          \ && \"$0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef register_model(\n    project_id: str,\n    region: str,\n   \
+          \ bucket_name: str,\n    model_display_name: str = \"wine-classifier\",\n\
+          \    approved: bool = True\n):\n    \"\"\"Registra el modelo en Vertex AI\
+          \ Model Registry si fue aprobado.\"\"\"\n    from google.cloud import aiplatform\n\
+          \n    if not approved:\n        print(\"Modelo NO aprobado \u2014 omitiendo\
+          \ registro.\")\n        return\n\n    aiplatform.init(project=project_id,\
+          \ location=region)\n    print(f\"Registrando '{model_display_name}'...\"\
+          )\n\n    model = aiplatform.Model.upload(\n        display_name=model_display_name,\n\
+          \        artifact_uri=f\"gs://{bucket_name}/artifacts/\",\n        serving_container_image_uri=(\n\
+          \            \"us-docker.pkg.dev/vertex-ai/prediction/sklearn-cpu.1-4:latest\"\
+          \n        ),\n        labels={\n            \"framework\": \"sklearn\",\n\
+          \            \"algorithm\": \"random-forest\",\n            \"dataset\"\
+          : \"wine\",\n            \"taller\": \"vertex-ai-pipelines\"\n        }\n\
+          \    )\n\n    print(f\"Modelo registrado!\")\n    print(f\"Nombre: {model.display_name}\"\
+          )\n    print(f\"ID: {model.name}\")\n    print(f\"Versi\xF3n: {model.version_id}\"\
+          )\n\n"
+        image: python:3.10-slim
+    exec-train-model:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - train_model
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.7.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"'  &&\
+          \  python3 -m pip install --quiet --no-warn-script-location 'scikit-learn==1.4.0'\
+          \ 'pandas==2.2.0' 'google-cloud-storage==2.14.0' && \"$0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef train_model(\n    project_id: str,\n    bucket_name: str,\n \
+          \   train_data: Input[Dataset],\n    model_artifact: Output[Model],\n  \
+          \  n_estimators: int = 100,\n    max_depth: int = 5,\n    random_state:\
+          \ int = 42\n):\n    import pandas as pd\n    from sklearn.ensemble import\
+          \ RandomForestClassifier\n    from google.cloud import storage\n    import\
+          \ pickle, json\n\n    client = storage.Client(project=project_id)\n    bucket_obj\
+          \ = client.bucket(bucket_name)\n\n    local_train = \"/tmp/train.csv\"\n\
+          \    bucket_obj.blob(\"data/train.csv\").download_to_filename(local_train)\n\
+          \n    df = pd.read_csv(local_train)\n    X_train = df.drop(\"target\", axis=1)\n\
+          \    y_train = df[\"target\"]\n\n    print(f\"Entrenando RandomForest: {n_estimators}\
+          \ \xE1rboles, max_depth={max_depth}\")\n    clf = RandomForestClassifier(\n\
+          \        n_estimators=n_estimators,\n        max_depth=max_depth,\n    \
+          \    random_state=random_state,\n        n_jobs=-1\n    )\n    clf.fit(X_train,\
+          \ y_train)\n    print(f\"Train accuracy: {clf.score(X_train, y_train):.4f}\"\
+          )\n\n    model_path = \"/tmp/model.pkl\"\n    with open(model_path, \"wb\"\
+          ) as f:\n        pickle.dump(clf, f)\n\n    metadata = {\n        \"n_estimators\"\
+          : n_estimators,\n        \"max_depth\": max_depth,\n        \"n_features\"\
+          : X_train.shape[1],\n        \"classes\": clf.classes_.tolist(),\n     \
+          \   \"feature_importances\": dict(zip(\n            X_train.columns.tolist(),\n\
+          \            clf.feature_importances_.tolist()\n        ))\n    }\n    meta_path\
+          \ = \"/tmp/model_metadata.json\"\n    with open(meta_path, \"w\") as f:\n\
+          \        json.dump(metadata, f, indent=2)\n\n    bucket_obj.blob(\"artifacts/model.pkl\"\
+          ).upload_from_filename(model_path)\n    bucket_obj.blob(\"artifacts/model_metadata.json\"\
+          ).upload_from_filename(meta_path)\n\n    with open(model_artifact.path,\
+          \ \"w\") as f:\n        f.write(f\"gs://{bucket_name}/artifacts/model.pkl\"\
+          )\n\n    print(f\"Modelo guardado en gs://{bucket_name}/artifacts/\")\n\
+          \    sorted_fi = sorted(metadata[\"feature_importances\"].items(), key=lambda\
+          \ x: x[1], reverse=True)\n    print(\"Top 3 features:\")\n    for feat,\
+          \ imp in sorted_fi[:3]:\n        print(f\"   {feat}: {imp:.4f}\")\n\n"
+        image: python:3.10-slim
+        resources:
+          cpuLimit: 4.0
+          memoryLimit: 8.0
+pipelineInfo:
+  description: "Pipeline: ingesti\xF3n \u2192 preprocesamiento \u2192 entrenamiento\
+    \ \u2192 evaluaci\xF3n \u2192 registro"
+  name: wine-classifier-pipeline
+root:
+  dag:
+    outputs:
+      artifacts:
+        evaluate-model-kpi:
+          artifactSelectors:
+          - outputArtifactKey: kpi
+            producerSubtask: evaluate-model
+        evaluate-model-metrics:
+          artifactSelectors:
+          - outputArtifactKey: metrics
+            producerSubtask: evaluate-model
+    tasks:
+      evaluate-model:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-evaluate-model
+        dependentTasks:
+        - preprocess-data
+        - train-model
+        inputs:
+          artifacts:
+            model_artifact:
+              taskOutputArtifact:
+                outputArtifactKey: model_artifact
+                producerTask: train-model
+            test_data:
+              taskOutputArtifact:
+                outputArtifactKey: test_data
+                producerTask: preprocess-data
+          parameters:
+            accuracy_threshold:
+              componentInputParameter: accuracy_threshold
+            bucket_name:
+              componentInputParameter: bucket_name
+            project_id:
+              componentInputParameter: project_id
+        taskInfo:
+          name: "Evaluaci\xF3n"
+      ingest-data:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-ingest-data
+        inputs:
+          parameters:
+            bucket_name:
+              componentInputParameter: bucket_name
+            project_id:
+              componentInputParameter: project_id
+        taskInfo:
+          name: "Ingesti\xF3n de Datos"
+      preprocess-data:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-preprocess-data
+        dependentTasks:
+        - ingest-data
+        inputs:
+          artifacts:
+            dataset:
+              taskOutputArtifact:
+                outputArtifactKey: dataset
+                producerTask: ingest-data
+          parameters:
+            bucket_name:
+              componentInputParameter: bucket_name
+            project_id:
+              componentInputParameter: project_id
+            test_size:
+              componentInputParameter: test_size
+        taskInfo:
+          name: Preprocesamiento
+      register-model:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-register-model
+        dependentTasks:
+        - evaluate-model
+        inputs:
+          parameters:
+            approved:
+              taskOutputParameter:
+                outputParameterKey: Output
+                producerTask: evaluate-model
+            bucket_name:
+              componentInputParameter: bucket_name
+            model_display_name:
+              componentInputParameter: model_display_name
+            project_id:
+              componentInputParameter: project_id
+            region:
+              componentInputParameter: region
+        taskInfo:
+          name: Model Registry
+      train-model:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-train-model
+        dependentTasks:
+        - preprocess-data
+        inputs:
+          artifacts:
+            train_data:
+              taskOutputArtifact:
+                outputArtifactKey: train_data
+                producerTask: preprocess-data
+          parameters:
+            bucket_name:
+              componentInputParameter: bucket_name
+            max_depth:
+              componentInputParameter: max_depth
+            n_estimators:
+              componentInputParameter: n_estimators
+            project_id:
+              componentInputParameter: project_id
+        taskInfo:
+          name: Entrenamiento
+  inputDefinitions:
+    parameters:
+      accuracy_threshold:
+        defaultValue: 0.85
+        isOptional: true
+        parameterType: NUMBER_DOUBLE
+      bucket_name:
+        parameterType: STRING
+      max_depth:
+        defaultValue: 5.0
+        isOptional: true
+        parameterType: NUMBER_INTEGER
+      model_display_name:
+        defaultValue: wine-classifier
+        isOptional: true
+        parameterType: STRING
+      n_estimators:
+        defaultValue: 100.0
+        isOptional: true
+        parameterType: NUMBER_INTEGER
+      project_id:
+        parameterType: STRING
+      region:
+        parameterType: STRING
+      test_size:
+        defaultValue: 0.2
+        isOptional: true
+        parameterType: NUMBER_DOUBLE
+  outputDefinitions:
+    artifacts:
+      evaluate-model-kpi:
+        artifactType:
+          schemaTitle: system.Metrics
+          schemaVersion: 0.0.1
+      evaluate-model-metrics:
+        artifactType:
+          schemaTitle: system.ClassificationMetrics
+          schemaVersion: 0.0.1
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.7.0
